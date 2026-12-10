@@ -1,0 +1,14 @@
+'use client';
+import { useEffect, useRef, useState, useTransition } from 'react';
+import { createClient } from '@/lib/supabase/client';
+import { sendMessage } from '@/app/actions';
+import type { ChatMessage } from '@/lib/types';
+import { Send, ShieldCheck } from 'lucide-react';
+export default function ChatRoom({ groupId, initialMessages }: { groupId:string; initialMessages:ChatMessage[] }) {
+ const [messages,setMessages] = useState(initialMessages); const [body,setBody] = useState(''); const [pending,startTransition] = useTransition(); const bottom = useRef<HTMLDivElement>(null);
+ useEffect(()=>{ setMessages(initialMessages); },[initialMessages]);
+ useEffect(()=>{ const supabase=createClient(); const channel=supabase.channel(`group:${groupId}`,{config:{private:true}}).on('broadcast',{event:'new_message'},({payload})=>{ const incoming=payload as ChatMessage; setMessages(current=>current.some(m=>m.id===incoming.id)?current:[...current,incoming]); }).subscribe(); return ()=>{ void supabase.removeChannel(channel); }; },[groupId]);
+ useEffect(()=>{ bottom.current?.scrollIntoView({behavior:'smooth'}); },[messages]);
+ function submit(e:React.FormEvent<HTMLFormElement>){e.preventDefault(); const trimmed=body.trim(); if(!trimmed||pending)return; const form=new FormData();form.set('groupId',groupId);form.set('body',trimmed);setBody('');startTransition(async()=>{await sendMessage(form);});}
+ return <div className="flex h-[min(68vh,680px)] min-h-[430px] flex-col"><div className="flex items-center gap-2 border-b border-[#edf0f4] px-5 py-3 text-xs text-[#748096]"><ShieldCheck size={14} className="text-[#248452]"/> Messages are anonymous to group members</div><div className="flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">{messages.length===0?<div className="flex h-full flex-col items-center justify-center text-center"><div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f0efff] text-[#6558e8]">✦</div><p className="font-semibold">The chat is all yours.</p><p className="muted mt-1 text-sm">Break the ice with an anonymous message.</p></div>:messages.map(message=><div key={message.id} className="max-w-[82%] rounded-2xl rounded-tl-sm bg-[#f2f4f8] px-4 py-3" ><p className="whitespace-pre-wrap break-words text-sm leading-6">{message.body}</p><p className="muted mt-1.5 text-[10px]">Anonymous · {new Date(message.created_at).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</p></div>)}<div ref={bottom}/></div><form onSubmit={submit} className="flex items-end gap-2 border-t border-[#edf0f4] p-3 sm:p-4"><textarea className="input max-h-28 min-h-11 resize-y" rows={1} value={body} onChange={e=>setBody(e.target.value)} placeholder="Write something anonymously…" maxLength={1200}/><button className="btn h-11 w-12 shrink-0 px-0" disabled={!body.trim()||pending} aria-label="Send message"><Send size={17}/></button></form></div>;
+}

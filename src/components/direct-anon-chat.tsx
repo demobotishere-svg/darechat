@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Send,
+  Trash2,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
@@ -47,6 +48,7 @@ function formatFullDate(dayKey: string): string {
 }
 
 const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+const MY_DARES_KEY = 'hush_my_dare_ids_v1';
 
 export default function DirectAnonChat() {
   const supabase = useMemo(() => createClient(), []);
@@ -63,8 +65,24 @@ export default function DirectAnonChat() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [body, setBody] = useState('');
+  const [myDareIds, setMyDareIds] = useState<Set<string>>(new Set());
+  const [deleteTarget, setDeleteTarget] = useState<PublicDare | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(MY_DARES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) setMyDareIds(new Set(parsed));
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadDayDares = useCallback(
     async (day: string) => {
@@ -126,6 +144,10 @@ export default function DirectAnonChat() {
           );
         }
       })
+      .on('broadcast', { event: 'delete_dare' }, ({ payload }) => {
+        const deleted = payload as { id: string };
+        setDares((prev) => prev.filter((d) => d.id !== deleted.id));
+      })
       .subscribe();
 
     channelRef.current = channel;
@@ -161,6 +183,15 @@ export default function DirectAnonChat() {
         prev.some((d) => d.id === created.id) ? prev : [...prev, created]
       );
       setDaysWithDares((prev) => new Set(prev).add(created.day));
+      setMyDareIds((prev) => {
+        const next = new Set(prev).add(created.id);
+        try {
+          localStorage.setItem(MY_DARES_KEY, JSON.stringify([...next]));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
       setBody('');
       void channelRef.current?.send({
         type: 'broadcast',
@@ -169,6 +200,45 @@ export default function DirectAnonChat() {
       });
     }
     setSending(false);
+  }
+
+  function startLongPress(dare: PublicDare) {
+    if (!myDareIds.has(dare.id)) return;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      setDeleteTarget(dare);
+    }, 500);
+  }
+
+  function cancelLongPress() {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setError(null);
+    const targetId = deleteTarget.id;
+    const { error: deleteError } = await supabase
+      .from('public_dares')
+      .delete()
+      .eq('id', targetId);
+
+    if (deleteError) {
+      setError(deleteError.message);
+    } else {
+      setDares((prev) => prev.filter((d) => d.id !== targetId));
+      void channelRef.current?.send({
+        type: 'broadcast',
+        event: 'delete_dare',
+        payload: { id: targetId },
+      });
+      setDeleteTarget(null);
+    }
+    setDeleting(false);
   }
 
   function selectDay(dayKey: string) {
@@ -355,7 +425,19 @@ export default function DirectAnonChat() {
               dares.map((dare) => (
                 <article
                   key={dare.id}
-                  className="rounded-xl border border-[#f1f3f5] bg-[#f9fafb] px-4 py-3"
+                  onTouchStart={() => startLongPress(dare)}
+                  onTouchEnd={cancelLongPress}
+                  onTouchMove={cancelLongPress}
+                  onMouseDown={() => startLongPress(dare)}
+                  onMouseUp={cancelLongPress}
+                  onMouseLeave={cancelLongPress}
+                  onContextMenu={(e) => {
+                    if (myDareIds.has(dare.id)) {
+                      e.preventDefault();
+                      setDeleteTarget(dare);
+                    }
+                  }}
+                  className="select-none rounded-xl border border-[#f1f3f5] bg-[#f9fafb] px-4 py-3 transition active:scale-[0.99]"
                 >
                   <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[#111827]">
                     {dare.body}
@@ -404,6 +486,45 @@ export default function DirectAnonChat() {
           </form>
         </section>
       </div>
+
+      {/* Long-press Delete Popup */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-4 sm:items-center"
+          onClick={() => !deleting && setDeleteTarget(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#e5e7eb] bg-white p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm font-semibold text-[#111827]">
+              Delete this dare?
+            </p>
+            <p className="mt-1 line-clamp-2 text-xs text-[#6b7280]">
+              {deleteTarget.body}
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                className="flex-1 rounded-xl border border-[#e5e7eb] bg-white py-2.5 text-xs font-semibold text-[#374151] transition hover:bg-[#f9fafb]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDelete}
+                disabled={deleting}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#dc2626] py-2.5 text-xs font-semibold text-white transition hover:bg-[#b91c1c] disabled:opacity-50"
+              >
+                <Trash2 size={14} />
+                <span>{deleting ? 'Deleting…' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

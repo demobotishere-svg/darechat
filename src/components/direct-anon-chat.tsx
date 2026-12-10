@@ -64,6 +64,7 @@ export default function DirectAnonChat() {
   const [error, setError] = useState<string | null>(null);
   const [body, setBody] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
+  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
   const loadDayDares = useCallback(
     async (day: string) => {
@@ -116,9 +117,21 @@ export default function DirectAnonChat() {
           }
         }
       )
+      .on('broadcast', { event: 'new_dare' }, ({ payload }) => {
+        const incoming = payload as PublicDare;
+        setDaysWithDares((prev) => new Set(prev).add(incoming.day));
+        if (incoming.day === selectedDay) {
+          setDares((prev) =>
+            prev.some((d) => d.id === incoming.id) ? prev : [...prev, incoming]
+          );
+        }
+      })
       .subscribe();
 
+    channelRef.current = channel;
+
     return () => {
+      channelRef.current = null;
       void supabase.removeChannel(channel);
     };
   }, [supabase, selectedDay]);
@@ -149,6 +162,11 @@ export default function DirectAnonChat() {
       );
       setDaysWithDares((prev) => new Set(prev).add(created.day));
       setBody('');
+      void channelRef.current?.send({
+        type: 'broadcast',
+        event: 'new_dare',
+        payload: created,
+      });
     }
     setSending(false);
   }
